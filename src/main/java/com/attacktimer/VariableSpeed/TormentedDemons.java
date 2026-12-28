@@ -179,35 +179,37 @@ public class TormentedDemons implements IVariableSpeed
         // VulTicksAfterEnd is just a guess the wiki isn't clear how long this period is, from testing 10
         // ticks feels about right.
         private static final int VULN_TICKS_AFTER_END = 10;
-        private Integer vulnerableStart;
-        private Integer vulnerableFinish;
+        private Integer vulnerableAnimStart;
+        private Integer vulnerableAnimFinish;
         private int attacked;
 
         DemonData(int tick, boolean vuln)
         {
-            this.update(tick, vuln);
             this.attacked = -1;
+            this.update(tick, vuln);
         }
 
         void update(int tick, boolean vuln)
         {
             // NOTE: we can't use the chat message "The demon's spell binds you" because this doesn't trigger
             // at the start of any kill.
-            if (vuln && this.vulnerableStart == null)
+            if (vuln && this.vulnerableAnimStart == null)
             {
-                this.vulnerableStart = Integer.valueOf(tick);
-                this.vulnerableFinish = Integer.valueOf(tick);
+                this.vulnerableAnimStart = Integer.valueOf(tick);
+                this.vulnerableAnimFinish = Integer.valueOf(tick);
+                // A new vulnerability window starts unconsumed
+                this.attacked = -1;
             }
-            else if (vuln && this.vulnerableStart != null)
+            else if (vuln && this.vulnerableAnimStart != null)
             {
-                this.vulnerableFinish = Integer.valueOf(tick);
+                this.vulnerableAnimFinish = Integer.valueOf(tick);
             }
 
             if (!vuln)
             {
-                this.vulnerableStart = null;
+                this.vulnerableAnimStart = null;
             }
-            if (this.attacked != -1 && this.attacked + 1 >= tick)
+            if (this.attacked != -1 && !isVulnerable(tick))
             {
                 this.attacked = -1;
             }
@@ -215,14 +217,22 @@ public class TormentedDemons implements IVariableSpeed
 
         boolean isVulnerable(int tick)
         {
-            if (this.vulnerableFinish == null)
+            if (this.vulnerableAnimFinish == null)
             {
                 return false;
             }
-            return (this.vulnerableFinish + VULN_TICKS_AFTER_END) > tick;
+            // On the server, player actions execute before NPC actions on the same game tick.
+            // Because onGameTick() updates DemonData before performAttack(), an attack on the
+            // exact tick the vulnerability spotanim begins happened before the demon became vulnerable.
+            if (this.vulnerableAnimStart != null && this.vulnerableAnimStart.intValue() == tick)
+            {
+                return false;
+            }
+            return (this.vulnerableAnimFinish + VULN_TICKS_AFTER_END) > tick;
         }
 
-        // vulnConsumed returns true if the demon was already attack, false if not and the vuln is still usable
+        // vulnConsumed returns true if the demon was already attacked during this vulnerability window,
+        // false if not (or if recomputing the same attack on the same tick) and marks it consumed.
         boolean vulnConsumed(int tick)
         {
             if (this.attacked == tick || this.attacked == -1)
@@ -230,16 +240,7 @@ public class TormentedDemons implements IVariableSpeed
                 this.consumeVuln(tick);
                 return false;
             }
-            else if (this.attacked > tick + VULN_TICKS_AFTER_END)
-            {
-                // already attacked within the window don't consume the vuln again we let update handle this
-                return true;
-            }
-            else
-            {
-                this.consumeVuln(tick);
-                return false;
-            }
+            return true;
         }
 
         void consumeVuln(int tick)
@@ -250,7 +251,8 @@ public class TormentedDemons implements IVariableSpeed
         @Override
         public String toString()
         {
-            return "vulnerableStart: " + String.valueOf(this.vulnerableStart) + " vulnerableFinish: " + String.valueOf(this.vulnerableFinish);
+            return "vulnerableAnimStart: " + String.valueOf(this.vulnerableAnimStart)
+                    + " vulnerableAnimFinish: " + String.valueOf(this.vulnerableAnimFinish);
         }
     }
 

@@ -38,11 +38,13 @@ import net.runelite.api.EnumComposition;
 import net.runelite.api.EnumID;
 import net.runelite.api.NPC;
 import net.runelite.api.Player;
+import net.runelite.api.Skill;
 import net.runelite.api.VarPlayer;
 import net.runelite.api.Varbits;
 import net.runelite.api.WorldView;
 import net.runelite.api.coords.LocalPoint;
 import net.runelite.api.events.NpcSpawned;
+import net.runelite.api.gameval.ItemID;
 import net.runelite.client.game.ItemEquipmentStats;
 import net.runelite.client.game.ItemStats;
 import org.junit.Test;
@@ -66,6 +68,144 @@ public class TormentedDemonsTest extends IntegrationTests
     public void PunishWastedWrongStyleTest() throws Exception
     {
         runTest("PunishWastedWrongStyleTest", 8, 0, 8, 7);
+    }
+
+    @Test
+    public void secondAttackDuringSameVulnerabilityWindowIsNotPunished() throws Exception
+    {
+        CombatScenario s = new CombatScenario(mockedClient, mockedItemManager, mockedNpcManager, underTest);
+        s.equip(4718, 7) // 7t crush weapon
+                .weaponCategoryId(WeaponType.UNARMED.ordinal())
+                .attackStyleIndex(0); // CRUSH
+
+        NPC demon = s.spawnNpc(13600);
+        s.targetNpc(demon);
+
+        // Multi-tick vulnerability spotanim: starts on tick 1 and continues through tick 3
+        when(demon.hasSpotAnim(2852)).thenReturn(true);
+        s.tick(); // tick 1: vulnerability starts
+
+        // Tick 2: 1st attack while spotanim is still active consumes vulnerability -> 4t punish
+        s.playerAnim(AnimationData.MELEE_DHAROKS_GREATAXE_CRUSH).tick();
+        assertEquals(4, underTest.tickPeriod);
+        // Same-tick recomputation via XP drop keeps the 4t punish
+        s.fakeXp(Skill.HITPOINTS, 40);
+        assertEquals(4, underTest.tickPeriod);
+        s.markRendered().clearAnim();
+
+        // Tick 3: spotanim still active (must NOT reset consumed state), then ends on tick 4
+        s.tick();
+        s.markRendered();
+        when(demon.hasSpotAnim(2852)).thenReturn(false);
+        s.ticks(3); // ticks 4, 5, 6 -> holdoff reaches 0 (ready to attack), still inside 10t window (3 + 10 > 7)
+        assertEquals(0, underTest.attackDelayHoldoffTicks);
+
+        // Tick 7: 2nd attack in the same vulnerability window must NOT receive a second 4t punish
+        s.playerAnim(AnimationData.MELEE_DHAROKS_GREATAXE_CRUSH).tick();
+        assertSame(AttackState.DELAYED_FIRST_TICK, underTest.attackState);
+        assertEquals(7, underTest.tickPeriod);
+        s.markRendered().clearAnim();
+
+        // Wait past cooldown + vulnerability expiry, then trigger a new vulnerability window -> 4t punish again
+        s.ticks(10);
+        when(demon.hasSpotAnim(2852)).thenReturn(true);
+        s.tick();
+        when(demon.hasSpotAnim(2852)).thenReturn(false);
+
+        s.playerAnim(AnimationData.MELEE_DHAROKS_GREATAXE_CRUSH).tick();
+        assertEquals(4, underTest.tickPeriod);
+    }
+
+    @Test
+    public void wastedWrongStyleAttackConsumesVulnerability() throws Exception
+    {
+        CombatScenario s = new CombatScenario(mockedClient, mockedItemManager, mockedNpcManager, underTest);
+        NPC demon = s.spawnNpc(13600);
+        s.targetNpc(demon);
+
+        // Demon becomes vulnerable on tick 1
+        when(demon.hasSpotAnim(2852)).thenReturn(true);
+        s.tick();
+        when(demon.hasSpotAnim(2852)).thenReturn(false);
+
+        // Tick 2: attack with 4t slash weapon (wrong style) -> stays 4t, consumes vulnerability
+        s.equip(4151, 4)
+                .weaponCategoryId(WeaponType.WHIP.ordinal())
+                .attackStyleIndex(0) // SLASH
+                .playerAnim(AnimationData.MELEE_ABYSSAL_WHIP)
+                .tick();
+        assertEquals(4, underTest.tickPeriod);
+        s.markRendered().clearAnim().ticks(3);
+        assertEquals(0, underTest.attackDelayHoldoffTicks);
+
+        // Tick 6: swap to 7t crush weapon within the same 10t window -> must NOT be punished
+        s.equip(4718, 7)
+                .weaponCategoryId(WeaponType.UNARMED.ordinal())
+                .attackStyleIndex(0) // CRUSH
+                .playerAnim(AnimationData.MELEE_DHAROKS_GREATAXE_CRUSH)
+                .tick();
+        assertSame(AttackState.DELAYED_FIRST_TICK, underTest.attackState);
+        assertEquals(7, underTest.tickPeriod);
+    }
+
+    @Test
+    public void attackOnVulnerabilityStartTickDoesNotConsumeOrTriggerPunish() throws Exception
+    {
+        CombatScenario s = new CombatScenario(mockedClient, mockedItemManager, mockedNpcManager, underTest);
+        NPC demon = s.spawnNpc(13600);
+        s.targetNpc(demon);
+
+        // Tick 1: spotanim 2852 begins on the exact same tick as a 4t non-punish attack (e.g. Scorching bow).
+        // Server processes player attack before NPC action, so this must NOT consume vulnerability.
+        when(demon.hasSpotAnim(2852)).thenReturn(true);
+        s.equip(ItemID.SCORCHING_BOW, 5)
+                .weaponCategory(WeaponType.BOW.ordinal(), "Accurate", "Ranging", "Longrange")
+                .attackStyleIndex(1) // RAPID -> 4t
+                .playerAnim(AnimationData.RANGED_SHORTBOW)
+                .tick();
+        assertEquals(4, underTest.tickPeriod);
+        // Same-tick recomputation inside inPreAttackWindow() must also not consume vulnerability
+        s.fakeXp(Skill.HITPOINTS, 40);
+        assertEquals(4, underTest.tickPeriod);
+        s.markRendered().clearAnim();
+
+        // Tick 2: spotanim continues, then ends on tick 3; wait for cooldown to finish (ticks 3, 4, 5)
+        s.tick();
+        s.markRendered();
+        when(demon.hasSpotAnim(2852)).thenReturn(false);
+        s.ticks(3);
+        assertEquals(0, underTest.attackDelayHoldoffTicks);
+
+        // Tick 6: swap to 7t Dharok's greataxe (crush) -> vulnerability is still unconsumed, gets 4t punish
+        s.equip(4718, 7)
+                .weaponCategoryId(WeaponType.UNARMED.ordinal())
+                .attackStyleIndex(0) // CRUSH
+                .playerAnim(AnimationData.MELEE_DHAROKS_GREATAXE_CRUSH)
+                .tick();
+        assertSame(AttackState.DELAYED_FIRST_TICK, underTest.attackState);
+        assertEquals(4, underTest.tickPeriod);
+        s.markRendered().clearAnim();
+
+        // Tick 10 (still inside 2 + 10 = 12): 2nd Dharok's swing in same window must NOT get a 2nd punish
+        s.ticks(3);
+        assertEquals(0, underTest.attackDelayHoldoffTicks);
+        s.playerAnim(AnimationData.MELEE_DHAROKS_GREATAXE_CRUSH).tick();
+        assertEquals(7, underTest.tickPeriod);
+        s.markRendered().clearAnim();
+
+        // Wait past cooldown + expiry, then swing a 7t crush weapon on the exact tick a new 2852 starts:
+        // must stay 7t (no premature punish on the start tick) and not consume the new window.
+        s.ticks(10);
+        when(demon.hasSpotAnim(2852)).thenReturn(true);
+        s.playerAnim(AnimationData.MELEE_DHAROKS_GREATAXE_CRUSH).tick();
+        assertEquals(7, underTest.tickPeriod);
+        s.markRendered().clearAnim();
+
+        when(demon.hasSpotAnim(2852)).thenReturn(false);
+        s.ticks(6); // wait out 7t cooldown (still inside 10t window)
+        assertEquals(0, underTest.attackDelayHoldoffTicks);
+        s.playerAnim(AnimationData.MELEE_DHAROKS_GREATAXE_CRUSH).tick();
+        assertEquals(4, underTest.tickPeriod);
     }
 
     private void runTest(String testName, int aspeed, int EQUIPPED_WEAPON_TYPE, int ATTACK_STYLE, int expected)

@@ -52,6 +52,8 @@ public class VariableSpeed
     public final ShadowCrash shadowCrash;
     public final MaggotKing maggotKing;
     public final DoomOfMokhaiotl doomOfMokhaiotl;
+    // TEMP TD debug logging, only a field so the plugin can forward NpcChanged to be logged.
+    public final TormentedDemons tormentedDemons;
 
     private final IStateTracker[] toTrack;
     private final IVariableSpeed[] toApply;
@@ -65,6 +67,7 @@ public class VariableSpeed
         this.shadowCrash = new ShadowCrash(yama, markOfDarkness, tickCount);
         this.maggotKing = new MaggotKing(tickCount);
         this.doomOfMokhaiotl = new DoomOfMokhaiotl(tickCount);
+        this.tormentedDemons = new TormentedDemons(tickCount);
 
         this.toTrack = new IStateTracker[]{
             // State tracking, these do not contribute themselves to any variable speed weapon/mechanic but
@@ -86,7 +89,7 @@ public class VariableSpeed
             new PurgingStaffSpec(yama),
             new EyeOfAyak(),
             new FracturedArchive(tickCount, teleported),
-            new TormentedDemons(tickCount),
+            tormentedDemons,
             new RoyalTitans(),
 
             // Overriding modifiers:

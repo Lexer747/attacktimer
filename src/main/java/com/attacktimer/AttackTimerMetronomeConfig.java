@@ -336,7 +336,7 @@ public interface AttackTimerMetronomeConfig extends Config
     @ConfigItem(
             position = 10000,
             keyName = "attacktimerVersion",
-            name = "Plugin version:            v1.3.10",
+            name = "v1.3.10-dev-ngraves/combat-bug-fixes",
             description = ""
     )
     default void version()

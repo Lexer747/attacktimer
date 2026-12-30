@@ -35,9 +35,12 @@ import com.attacktimer.WeaponType;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Map.Entry;
+import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.Client;
 import net.runelite.api.NPC;
+import net.runelite.api.NPCComposition;
 import net.runelite.api.events.GameTick;
+import net.runelite.api.events.NpcChanged;
 import net.runelite.api.events.NpcDespawned;
 import net.runelite.api.events.NpcSpawned;
 import net.runelite.api.gameval.NpcID;
@@ -59,6 +62,7 @@ import net.runelite.api.gameval.SpotanimID;
  * the parent {@see VariableSpeed} will call apply, in which if we are attacking a vulnerable demon we can do
  * extra checks and compute the new attack speed and show the correct tick countdown.
  */
+@Slf4j
 public class TormentedDemons implements IVariableSpeed
 {
     private TickCount tickCount;
@@ -75,23 +79,31 @@ public class TormentedDemons implements IVariableSpeed
         final int targetId = Utils.getTargetId(client);
         if (!isTormentedDemon(targetId))
         {
+            final NPC rejected = Utils.getTargetNPC(client);
+            if (rejected != null && isDemonLike(rejected))
+            {
+                log.debug("TD attack [rejected: id] {}", describe(rejected));
+            }
             return curSpeed;
         }
         final NPC target = Utils.getTargetNPC(client);
         if (!tormentedDemons.containsKey(target))
         {
             // This doesn't feel very likely but this is more graceful than throwing.
+            log.debug("TD attack [rejected: not tracked] {}", describe(target));
             return curSpeed;
         }
         final DemonData targetDemon = tormentedDemons.get(target);
         if (!targetDemon.isVulnerable(tickCount.get()))
         {
+            logAttack("not vulnerable", target, targetDemon, atkType, curSpeed);
             return curSpeed;
         }
         // The demon is vulnerable! However if it's already been attacked in a previous tick then the
         // vulnerability is moot.
         if (targetDemon.vulnConsumed(tickCount.get()))
         {
+            logAttack("already consumed", target, targetDemon, atkType, curSpeed);
             return curSpeed;
         }
         // Finally the last checks, only certain attack styles and weapons can trigger the effect.
@@ -100,6 +112,7 @@ public class TormentedDemons implements IVariableSpeed
             case POWERED_STAVE:
                 // Powered staves cannot trigger the effect
                 // TODO edge case with harm?
+                logAttack("consumed by powered stave", target, targetDemon, atkType, curSpeed);
                 return curSpeed;
             case MANUAL_AUTO_CAST:
                 break;
@@ -110,6 +123,7 @@ public class TormentedDemons implements IVariableSpeed
                 {
                     // This weapon is not a heavy ranged weapon or a melee weapon set to crush
                     // so it wont trigger the shorter cooldown.
+                    logAttack("consumed by wrong weapon " + wep + "/" + attkType, target, targetDemon, atkType, curSpeed);
                     return curSpeed;
                 }
                 break;
@@ -117,6 +131,7 @@ public class TormentedDemons implements IVariableSpeed
         // All checks passed this is consuming the vulnerability, change our speed.
         //
         // TODO implement more than 1 demon cases
+        logAttack("punish", target, targetDemon, atkType, curSpeed);
         if (curSpeed > 4)
         {
             return 4;
@@ -124,6 +139,56 @@ public class TormentedDemons implements IVariableSpeed
         else
         {
             return curSpeed;
+        }
+    }
+
+    // animNow is read live, so if it differs from the DemonData then the attack was computed before onGameTick
+    // had seen the current spot animation.
+    private void logAttack(final String result, final NPC target, final DemonData data, final AttackProcedure atkType,
+            final int curSpeed)
+    {
+        log.debug("TD attack [{}] tick: {} npc: {} animNow: {} atkType: {} curSpeed: {} {}", result, tickCount.get(),
+                target.getIndex(), target.hasSpotAnim(SpotanimID.LUC2_UNDEAD_DEMON_EXPLOSION_FIRE_SPOT), atkType, curSpeed,
+                data);
+    }
+
+    // TEMP TD debug logging from here to the end of logNpcChanged.
+    private String describe(final NPC npc)
+    {
+        return "tick: " + tickCount.get() + " npc: " + npc.getIndex() + " hash: " + System.identityHashCode(npc)
+                + " id: " + npc.getId() + " name: " + npc.getName() + " tracked: " + tormentedDemons.containsKey(npc)
+                + " mapSize: " + tormentedDemons.size();
+    }
+
+    // Wider than isTormentedDemon, also matches the quest and invisible variants.
+    private static boolean isDemonLike(final NPC npc)
+    {
+        final String name = npc.getName();
+        return isDemonLikeId(npc.getId()) || (name != null && name.contains("Tormented Demon"));
+    }
+
+    private static boolean isDemonLikeId(final int id)
+    {
+        return id >= NpcID.TORMENTED_DEMON_1 && id <= NpcID.INVISIBLE_TORMENTED_DEMON_QUEST_2;
+    }
+
+    // Nameless NPCs are included because they may turn into a demon later, match them up by index.
+    private void logSpawn(final String event, final NPC npc)
+    {
+        if (npc.getName() == null || isDemonLike(npc))
+        {
+            log.debug("TD npc {} {}", event, describe(npc));
+        }
+    }
+
+    public void logNpcChanged(final NpcChanged event)
+    {
+        final NPC npc = event.getNpc();
+        final NPCComposition old = event.getOld();
+        final int oldId = old == null ? -1 : old.getId();
+        if (isDemonLike(npc) || isDemonLikeId(oldId))
+        {
+            log.debug("TD npc changed oldId: {} {}", oldId, describe(npc));
         }
     }
 
@@ -140,7 +205,13 @@ public class TormentedDemons implements IVariableSpeed
         for (final Entry<NPC, DemonData> td : tormentedDemons.entrySet())
         {
             final boolean isVulnerable = td.getKey().hasSpotAnim(SpotanimID.LUC2_UNDEAD_DEMON_EXPLOSION_FIRE_SPOT);
+            final boolean wasVulnerable = td.getValue().vulnerableAnimStart != null;
             td.getValue().update(tickCount.get(), isVulnerable);
+            if (wasVulnerable != isVulnerable)
+            {
+                log.debug("TD anim {} tick: {} npc: {} {}", isVulnerable ? "start" : "end", tickCount.get(),
+                        td.getKey().getIndex(), td.getValue());
+            }
         }
     }
 
@@ -149,6 +220,7 @@ public class TormentedDemons implements IVariableSpeed
     {
         final NPC npc = npcSpawned.getNpc();
         maybeInsertDemon(npc);
+        logSpawn("spawned", npc);
     }
 
     private void maybeInsertDemon(final NPC npc)
@@ -168,6 +240,7 @@ public class TormentedDemons implements IVariableSpeed
         {
             tormentedDemons.remove(npc);
         }
+        logSpawn("despawned", npc);
     }
 
     /**
@@ -252,7 +325,8 @@ public class TormentedDemons implements IVariableSpeed
         public String toString()
         {
             return "vulnerableAnimStart: " + String.valueOf(this.vulnerableAnimStart)
-                    + " vulnerableAnimFinish: " + String.valueOf(this.vulnerableAnimFinish);
+                    + " vulnerableAnimFinish: " + String.valueOf(this.vulnerableAnimFinish)
+                    + " attacked: " + this.attacked;
         }
     }
 

@@ -59,6 +59,7 @@ import net.runelite.api.events.GameObjectSpawned;
 import net.runelite.api.events.GameStateChanged;
 import net.runelite.api.events.GameTick;
 import net.runelite.api.events.InteractingChanged;
+import net.runelite.api.events.NpcChanged;
 import net.runelite.api.events.NpcDespawned;
 import net.runelite.api.events.NpcSpawned;
 import net.runelite.api.events.SoundEffectPlayed;
@@ -214,6 +215,13 @@ public class AttackTimerMetronomePlugin extends Plugin
     {
         variableSpeed.onNpcDespawned(client, npcDespawned);
     };
+
+    // TEMP TD debug logging, this subscriber only logs.
+    @Subscribe
+    public void onNpcChanged(final NpcChanged event)
+    {
+        variableSpeed.tormentedDemons.logNpcChanged(event);
+    }
 
     @Subscribe
     public void onGameStateChanged(final GameStateChanged event)
